@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chill Mini App</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --surface: rgba(30, 41, 59, 0.86);
+      --surface-border: rgba(148, 163, 184, 0.16);
+      --accent: #34d399;
+      --accent-hover: #10b981;
+      --accent-soft: rgba(52, 211, 153, 0.14);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      min-height: 100vh;
+      background:
+        radial-gradient(circle at top right, rgba(52, 211, 153, 0.14), transparent 45%),
+        radial-gradient(circle at bottom left, rgba(16, 185, 129, 0.08), transparent 45%),
+        var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      padding: 20px 16px 32px;
+      display: flex;
+      justify-content: center;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 420px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .header {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 18px;
+      padding: 18px;
+      backdrop-filter: blur(12px);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 4px 10px;
+      border-radius: 999px;
+      margin-bottom: 6px;
+    }
+
+    h1 {
+      font-size: 20px;
+      line-height: 1.25;
+      font-weight: 700;
+    }
+
+    .subtitle {
+      font-size: 13px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+
+    .refresh-btn {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(52, 211, 153, 0.3);
+      border-radius: 12px;
+      width: 40px;
+      height: 40px;
+      font-size: 17px;
+      cursor: pointer;
+      flex-shrink: 0;
+      transition: transform 0.15s ease, background 0.2s ease;
+    }
+
+    .refresh-btn:hover {
+      background: rgba(52, 211, 153, 0.22);
+    }
+
+    .refresh-btn:active {
+      transform: scale(0.94);
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--surface-border);
+      border-radius: 18px;
+      padding: 16px;
+      backdrop-filter: blur(12px);
+      transition: border-color 0.2s ease;
+    }
+
+    .card:hover {
+      border-color: rgba(52, 211, 153, 0.35);
+    }
+
+    .card-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .card-title {
+      font-size: 14px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .tag {
+      font-size: 11px;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+
+    .metric-main {
+      font-size: 22px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 4px;
+    }
+
+    .metric-sub {
+      font-size: 13px;
+      color: var(--muted);
+      line-height: 1.45;
+      white-space: pre-line;
+    }
+
+    .rates-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-top: 6px;
+    }
+
+    .rate-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(15, 23, 42, 0.55);
+      padding: 10px 12px;
+      border-radius: 12px;
+      font-size: 14px;
+    }
+
+    .rate-val {
+      font-weight: 700;
+      color: var(--accent);
+    }
+
+    .like-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-top: 6px;
+    }
+
+    .like-counter {
+      font-size: 24px;
+      font-weight: 800;
+      color: var(--accent);
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #06281e;
+      border: none;
+      padding: 11px 18px;
+      font-size: 14px;
+      font-weight: 700;
+      border-radius: 12px;
+      cursor: pointer;
+      transition: transform 0.14s ease, background 0.2s ease, box-shadow 0.2s ease;
+      box-shadow: 0 6px 18px rgba(52, 211, 153, 0.22);
+    }
+
+    .btn-primary:hover {
+      background: var(--accent-hover);
+    }
+
+    .btn-primary:active {
+      transform: scale(0.96);
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <div>
+        <span class="badge">Chill Bot • Mini App</span>
+        <h1 id="greeting">Привет! 👋</h1>
+        <p class="subtitle">Твой личный дашборд в Telegram</p>
+      </div>
+      <button id="refreshBtn" class="refresh-btn" title="Обновить данные" aria-label="Обновить данные">
+        ↻
+      </button>
+    </header>
+
+    <section class="grid">
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">🌤 Погода</div>
+          <span class="tag">Ташкент</span>
+        </div>
+        <div id="weather-temp" class="metric-main">Загрузка...</div>
+        <div id="weather-wind" class="metric-sub">Получаем актуальные данные</div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">🌫 Качество воздуха</div>
+          <span class="tag">Ташкент • AQI</span>
+        </div>
+        <div id="aqi-value" class="metric-main">Загрузка...</div>
+        <div id="aqi-details" class="metric-sub">PM2.5, PM10 и рекомендация загружаются</div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">💵 Курсы</div>
+          <span class="tag">Live</span>
+        </div>
+        <div class="rates-list">
+          <div class="rate-row">
+            <span>🇺🇸 1 USD</span>
+            <span id="usd-uzs" class="rate-val">Загрузка...</span>
+          </div>
+          <div class="rate-row">
+            <span>🪙 1 BTC</span>
+            <span id="btc-usd" class="rate-val">Загрузка...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-top">
+          <div class="card-title">👍 Счётчик лайков</div>
+          <span class="tag">Interactive</span>
+        </div>
+        <div class="like-box">
+          <div>
+            <div class="metric-sub">Всего нажатий</div>
+            <div id="like-count" class="like-counter">0</div>
+          </div>
+          <button id="likeBtn" class="btn-primary">Поставить лайк</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      tg.setHeaderColor?.("#0f172a");
+      tg.setBackgroundColor?.("#0f172a");
+    }
+
+    const user = tg?.initDataUnsafe?.user;
+    if (user?.first_name) {
+      document.getElementById("greeting").textContent = `Привет, ${user.first_name}! 🚀`;
+    }
+
+    function getAqiRecommendation(aqi) {
+      if (aqi == null) return "Нет данных об AQI";
+      if (aqi <= 50) return "Воздух чистый 🙂";
+      if (aqi <= 100) return "Умеренный уровень";
+      if (aqi <= 150) return "Наденьте маску (чувствительным группам) 😷";
+      if (aqi <= 200) return "Наденьте маску, воздух нездоровый 😷";
+      return "Опасный уровень — наденьте маску и берегите здоровье 🚫😷";
+    }
+
+    async function loadWeather() {
+      const tempEl = document.getElementById("weather-temp");
+      const windEl = document.getElementById("weather-wind");
+      try {
+        const res = await fetch(
+          "https://api.open-meteo.com/v1/forecast?latitude=41.31&longitude=69.24&current_weather=true"
+        );
+        const data = await res.json();
+        const d = data.current_weather;
+        tempEl.textContent = `${d.temperature}°C`;
+        windEl.textContent = `💨 Скорость ветра: ${d.windspeed} км/ч`;
+      } catch {
+        tempEl.textContent = "Ошибка";
+        windEl.textContent = "Не удалось загрузить погоду";
+      }
+    }
+
+    async function loadAqi() {
+      const valEl = document.getElementById("aqi-value");
+      const detEl = document.getElementById("aqi-details");
+      try {
+        const res = await fetch(
+          "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=41.31&longitude=69.24&current=us_aqi,pm2_5,pm10"
+        );
+        const data = await res.json();
+        const cur = data.current || {};
+        const aqi = cur.us_aqi ?? null;
+
+        valEl.textContent = aqi != null ? `AQI ${aqi}` : "Н/Д";
+        detEl.textContent =
+          `PM2.5: ${cur.pm2_5 ?? "—"} • PM10: ${cur.pm10 ?? "—"}\n` +
+          getAqiRecommendation(aqi);
+      } catch {
+        valEl.textContent = "Ошибка";
+        detEl.textContent = "Не удалось загрузить AQI";
+      }
+    }
+
+    async function loadCurrency() {
+      const uzsEl = document.getElementById("usd-uzs");
+      const btcEl = document.getElementById("btc-usd");
+      try {
+        const [currencyRes, btcRes] = await Promise.all([
+          fetch("https://open.er-api.com/v6/latest/USD"),
+          fetch("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin&vs_currencies=usd"),
+        ]);
+        const currencyData = await currencyRes.json();
+        const btcData = await btcRes.json();
+
+        const uzs = currencyData.rates?.UZS;
+        const btc = btcData.bitcoin?.usd;
+
+        uzsEl.textContent = uzs ? `${Number(uzs).toLocaleString()} UZS` : "Н/Д";
+        btcEl.textContent = btc ? `$${Number(btc).toLocaleString()}` : "Н/Д";
+      } catch {
+        uzsEl.textContent = "Ошибка";
+        btcEl.textContent = "Ошибка";
+      }
+    }
+
+    function refreshAll() {
+      loadWeather();
+      loadAqi();
+      loadCurrency();
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+      tg?.HapticFeedback?.impactOccurred("light");
+      refreshAll();
+    });
+
+    let likes = 0;
+    document.getElementById("likeBtn").addEventListener("click", () => {
+      likes++;
+      document.getElementById("like-count").textContent = String(likes);
+      tg?.HapticFeedback?.impactOccurred("medium");
+      tg?.sendData(`Пользователь поставил лайк! Всего: ${likes}`);
+    });
+
+    refreshAll();
+  </script>
+</body>
+</html>

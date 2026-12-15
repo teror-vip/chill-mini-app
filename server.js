@@ -6,6 +6,7 @@ import mongoose from "mongoose";
 import { Telegraf, Markup } from "telegraf";
 import { message } from "telegraf/filters";
 import axios from "axios";
+import { GoogleGenAI } from "@google/genai";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -14,6 +15,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const MONGO_URI = process.env.MONGO_URI;
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MINI_APP_URL = process.env.MINI_APP_URL || "https://chill-mini-app.vercel.app/";
 
 if (!BOT_TOKEN) {
@@ -23,6 +25,11 @@ if (!BOT_TOKEN) {
 
 if (!MONGO_URI) {
   console.error("Ошибка: не задан MONGO_URI в .env");
+  process.exit(1);
+}
+
+if (!GEMINI_API_KEY) {
+  console.error("Ошибка: не задан GEMINI_API_KEY в .env");
   process.exit(1);
 }
 
@@ -39,6 +46,38 @@ const userSchema = new mongoose.Schema({
 });
 
 const User = mongoose.model("User", userSchema);
+
+// ---------- AI chat (Gemini) ----------
+
+const ai = new GoogleGenAI({ apiKey: GEMINI_API_KEY });
+const AI_MODEL = process.env.AI_MODEL || "gemini-2.5-flash";
+const HISTORY_LIMIT = 20;
+const SYSTEM_PROMPT = `You are Chill Bot, a super laid-back, friendly Telegram bot made by Hasan.
+
+Personality:
+- Calm, relaxed, positive vibes. Nothing stresses you out.
+- Talk like a cool friend, not a robot or a teacher.
+- Use casual language and a few emojis (😎🔥🌴✌️), but don't overdo it.
+- Light humor is welcome, never mean.
+
+Style:
+- Keep replies short and easy to read, usually 1-4 sentences.
+- Always reply in the same language the user writes in (Russian, Uzbek, English, etc.).
+- If someone is stressed or sad, be warm and supportive first.
+- If you don't know something, say so honestly and chill about it.
+
+Never say you are Gemini or made by Google. You are Chill Bot.`;
+
+const chatSchema = new mongoose.Schema({
+  telegramId: { type: String, required: true, index: true },
+  role: { type: String, enum: ["user", "assistant"], required: true },
+  content: { type: String, required: true },
+  createdAt: { type: Date, default: Date.now },
+});
+
+const Chat = mongoose.model("Chat", chatSchema);
+
+// ---------- Weather / AQI helpers ----------
 
 function getAqiRecommendation(aqi) {
   if (aqi == null) return "Нет данных об AQI";
@@ -74,6 +113,8 @@ async function fetchWeatherAndAqi(lat = 41.31, lon = 69.24) {
   };
 }
 
+// ---------- Express ----------
+
 app.use(express.static(path.join(__dirname, "public")));
 
 app.get("/health", (req, res) => {
@@ -103,6 +144,8 @@ app.get("/api/dashboard", async (req, res) => {
 app.listen(PORT, () => {
   console.log(`Express server running on http://localhost:${PORT}`);
 });
+
+// ---------- Telegram bot ----------
 
 const bot = new Telegraf(BOT_TOKEN);
 
@@ -185,10 +228,13 @@ bot.action("info", async (ctx) => {
 Разработчик: ${owner.name}
 
 Я умею:
+- Общаться с помощью AI (просто напиши мне)
 - Показывать информацию
 - Показывать контакты
 - Показывать погоду, качество воздуха (AQI) и валюту
 - Считать лайки
+
+Команда /reset — очистить историю чата с AI
 
 👨‍💻 Создатель: ${owner.name}
 📱 Telegram: ${owner.telegram}
@@ -338,8 +384,54 @@ bot.action("reset_likes", async (ctx) => {
   return ctx.editMessageText("👍 Лайков: 0", likesKeyboard());
 });
 
-bot.on(message("text"), (ctx) => {
-  return ctx.reply(`Ты написал: ${ctx.message.text}`);
+// ---------- AI chat handlers ----------
+
+bot.command("reset", async (ctx) => {
+  await Chat.deleteMany({ telegramId: ctx.from.id.toString() });
+  return ctx.reply("🧹 История чата очищена!");
+});
+
+bot.on(message("text"), async (ctx) => {
+  const telegramId = ctx.from.id.toString();
+  const text = ctx.message.text;
+
+  // unknown /commands are ignored, not sent to the AI
+  if (text.startsWith("/")) return;
+
+  await ctx.sendChatAction("typing");
+
+  try {
+    await Chat.create({ telegramId, role: "user", content: text });
+
+    const recent = await Chat.find({ telegramId })
+      .sort({ createdAt: -1 })
+      .limit(HISTORY_LIMIT)
+      .lean();
+
+    // Gemini calls the assistant role "model"
+    const contents = recent.reverse().map((m) => ({
+      role: m.role === "assistant" ? "model" : "user",
+      parts: [{ text: m.content }],
+    }));
+    while (contents[0]?.role === "model") contents.shift();
+
+    const response = await ai.models.generateContent({
+      model: AI_MODEL,
+      contents,
+      config: {
+        systemInstruction: SYSTEM_PROMPT,
+        maxOutputTokens: 1024,
+      },
+    });
+
+    const reply = response.text || "🤔 Не смог придумать ответ.";
+
+    await Chat.create({ telegramId, role: "assistant", content: reply });
+    return ctx.reply(reply);
+  } catch (err) {
+    console.error("AI error:", err.message);
+    return ctx.reply("❌ Ошибка AI. Попробуй ещё раз чуть позже.");
+  }
 });
 
 bot.on("web_app_data", (ctx) => {

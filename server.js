@@ -1,5 +1,6 @@
 import "dotenv/config";
 import path from "path";
+import crypto from "crypto";
 import { fileURLToPath } from "url";
 import express from "express";
 import mongoose from "mongoose";
@@ -17,6 +18,9 @@ const BOT_TOKEN = process.env.BOT_TOKEN;
 const MONGO_URI = process.env.MONGO_URI;
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const MINI_APP_URL = process.env.MINI_APP_URL || "https://chill-mini-app.vercel.app/";
+const SHOP_URL = MINI_APP_URL.replace(/\/+$/, "") + "/shop.html";
+// optional: Telegram id of the shop owner, gets a message for every new order
+const OWNER_CHAT_ID = process.env.OWNER_CHAT_ID || "";
 
 if (!BOT_TOKEN) {
   console.error("Ошибка: не задан BOT_TOKEN в .env");
@@ -77,6 +81,91 @@ const chatSchema = new mongoose.Schema({
 
 const Chat = mongoose.model("Chat", chatSchema);
 
+// ---------- Shop (Fake Store API) ----------
+
+const FAKESTORE_URL = "https://fakestoreapi.com/products";
+const PRODUCTS_CACHE_MS = 10 * 60 * 1000;
+let productsCache = { data: null, at: 0 };
+
+const money = (n) => "$" + Number(n).toFixed(2);
+
+const orderSchema = new mongoose.Schema({
+  telegramId: { type: String, required: true, index: true },
+  name: { type: String, default: "" },
+  items: [
+    {
+      productId: { type: Number, required: true },
+      title: { type: String, required: true },
+      price: { type: Number, required: true },
+      qty: { type: Number, required: true },
+    },
+  ],
+  total: { type: Number, required: true },
+  status: { type: String, default: "new" },
+  createdAt: { type: Date, default: Date.now },
+});
+
+const Order = mongoose.model("Order", orderSchema);
+
+const orderNumber = (order) => String(order._id).slice(-6).toUpperCase();
+
+// Products are cached for 10 minutes so we don't hit the free API on every request.
+// If the API is down we fall back to the last good copy.
+async function getProducts() {
+  if (productsCache.data && Date.now() - productsCache.at < PRODUCTS_CACHE_MS) {
+    return productsCache.data;
+  }
+
+  try {
+    const res = await axios.get(FAKESTORE_URL, {
+      timeout: 10000,
+      headers: { "User-Agent": "Mozilla/5.0 (ChillBot)", Accept: "application/json" },
+    });
+    if (!Array.isArray(res.data)) throw new Error("Unexpected response from Fake Store API");
+    productsCache = { data: res.data, at: Date.now() };
+  } catch (err) {
+    if (productsCache.data) {
+      console.error("Fake Store API error, using cached products:", err.message);
+      return productsCache.data;
+    }
+    throw err;
+  }
+
+  return productsCache.data;
+}
+
+// Checks that Mini App data really comes from Telegram (signed with the bot token)
+// and returns the Telegram user, or null if the data is missing, fake or too old.
+function verifyInitData(initData, maxAgeSec = 24 * 60 * 60) {
+  if (!initData || typeof initData !== "string") return null;
+
+  const params = new URLSearchParams(initData);
+  const hash = params.get("hash");
+  if (!hash) return null;
+  params.delete("hash");
+
+  const dataCheckString = [...params.entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+
+  const secret = crypto.createHmac("sha256", "WebAppData").update(BOT_TOKEN).digest();
+  const expected = crypto.createHmac("sha256", secret).update(dataCheckString).digest();
+  const received = Buffer.from(hash, "hex");
+
+  if (received.length !== expected.length || !crypto.timingSafeEqual(received, expected)) return null;
+
+  const authDate = Number(params.get("auth_date"));
+  if (!authDate || Date.now() / 1000 - authDate > maxAgeSec) return null;
+
+  try {
+    const user = JSON.parse(params.get("user"));
+    return user && user.id ? user : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------- Weather / AQI helpers ----------
 
 function getAqiRecommendation(aqi) {
@@ -116,6 +205,18 @@ async function fetchWeatherAndAqi(lat = 41.31, lon = 69.24) {
 // ---------- Express ----------
 
 app.use(express.static(path.join(__dirname, "public")));
+app.use(express.json({ limit: "100kb" }));
+
+// The Mini App may be hosted on another domain (Vercel), so allow it to call /api
+app.use("/api", (req, res, next) => {
+  res.set({
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  });
+  if (req.method === "OPTIONS") return res.sendStatus(204);
+  next();
+});
 
 app.get("/health", (req, res) => {
   res.json({ ok: true, status: "running" });
@@ -138,6 +239,113 @@ app.get("/api/dashboard", async (req, res) => {
   } catch (err) {
     console.error("Dashboard error:", err.message);
     res.status(500).json({ error: "Failed to fetch dashboard data" });
+  }
+});
+
+// ----- Shop API -----
+
+app.get("/api/products", async (req, res) => {
+  try {
+    let list = await getProducts();
+
+    const category = String(req.query.category || "").trim();
+    const q = String(req.query.q || "").trim().toLowerCase();
+    if (category) list = list.filter((p) => p.category === category);
+    if (q) list = list.filter((p) => String(p.title).toLowerCase().includes(q));
+
+    res.json(list);
+  } catch (err) {
+    console.error("Products error:", err.message);
+    res.status(502).json({ error: "Failed to load products" });
+  }
+});
+
+app.get("/api/categories", async (req, res) => {
+  try {
+    const list = await getProducts();
+    res.json([...new Set(list.map((p) => p.category))]);
+  } catch (err) {
+    console.error("Categories error:", err.message);
+    res.status(502).json({ error: "Failed to load categories" });
+  }
+});
+
+app.get("/api/products/:id", async (req, res) => {
+  try {
+    const list = await getProducts();
+    const product = list.find((p) => p.id === Number(req.params.id));
+    if (!product) return res.status(404).json({ error: "Product not found" });
+    res.json(product);
+  } catch (err) {
+    console.error("Product error:", err.message);
+    res.status(502).json({ error: "Failed to load product" });
+  }
+});
+
+// Body: { items: [{ id, qty }], initData }
+// Prices are taken from the product list on the server, never from the client.
+app.post("/api/orders", async (req, res) => {
+  const user = verifyInitData(req.body?.initData);
+  if (!user) {
+    return res.status(401).json({ error: "Открой магазин через Telegram, чтобы оформить заказ" });
+  }
+
+  const rawItems = req.body?.items;
+  if (!Array.isArray(rawItems) || rawItems.length === 0 || rawItems.length > 50) {
+    return res.status(400).json({ error: "Корзина пуста или слишком большая" });
+  }
+
+  try {
+    const products = await getProducts();
+    const merged = new Map();
+
+    for (const item of rawItems) {
+      const id = Number(item?.id);
+      const qty = Number(item?.qty);
+      const product = products.find((p) => p.id === id);
+      if (!product || !Number.isInteger(qty) || qty < 1 || qty > 99) {
+        return res.status(400).json({ error: "Некорректный товар в корзине" });
+      }
+      const current = merged.get(id);
+      merged.set(id, { product, qty: Math.min(99, (current?.qty || 0) + qty) });
+    }
+
+    const items = [...merged.values()].map(({ product, qty }) => ({
+      productId: product.id,
+      title: product.title,
+      price: product.price,
+      qty,
+    }));
+    const total = Math.round(items.reduce((sum, i) => sum + i.price * i.qty, 0) * 100) / 100;
+
+    const order = await Order.create({
+      telegramId: String(user.id),
+      name: user.first_name || "",
+      items,
+      total,
+    });
+
+    const number = orderNumber(order);
+    const lines = items.map((i) => `• ${i.title} × ${i.qty} — ${money(i.price * i.qty)}`).join("\n");
+
+    // Confirmation in the chat; failing to send it must not fail the order
+    bot.telegram
+      .sendMessage(user.id, `🧾 Заказ #${number} принят!\n\n${lines}\n\nИтого: ${money(total)}\n\nСпасибо за покупку 🎉`)
+      .catch((err) => console.error("Order confirmation error:", err.message));
+
+    if (OWNER_CHAT_ID) {
+      bot.telegram
+        .sendMessage(
+          OWNER_CHAT_ID,
+          `🛍 Новый заказ #${number} от ${user.first_name || "пользователя"} (id ${user.id})\n\n${lines}\n\nИтого: ${money(total)}`
+        )
+        .catch((err) => console.error("Owner notification error:", err.message));
+    }
+
+    res.json({ ok: true, orderNumber: number, total });
+  } catch (err) {
+    console.error("Order error:", err.message);
+    res.status(500).json({ error: "Не удалось оформить заказ, попробуй ещё раз" });
   }
 });
 
@@ -167,6 +375,7 @@ function mainMenu() {
     ],
     [Markup.button.callback("💵 Курс валют", "currency")],
     [Markup.button.webApp("🚀 Открыть Mini App", MINI_APP_URL)],
+    [Markup.button.webApp("🛍 Магазин", SHOP_URL)],
     [
       Markup.button.callback("👍 Лайк", "like"),
       Markup.button.callback("❌ Удалить", "delete"),
@@ -233,6 +442,7 @@ bot.action("info", async (ctx) => {
 - Показывать контакты
 - Показывать погоду, качество воздуха (AQI) и валюту
 - Считать лайки
+- Продавать товары: /shop (магазин) и /orders (мои заказы)
 
 Команда /reset — очистить историю чата с AI
 
@@ -382,6 +592,40 @@ bot.action("reset_likes", async (ctx) => {
   await ctx.answerCbQuery("Счётчик сброшен!");
 
   return ctx.editMessageText("👍 Лайков: 0", likesKeyboard());
+});
+
+// ---------- Shop commands ----------
+
+bot.command("shop", (ctx) => {
+  return ctx.reply(
+    "🛍 Chill Shop — открывай и выбирай:",
+    Markup.inlineKeyboard([[Markup.button.webApp("🛍 Открыть магазин", SHOP_URL)]])
+  );
+});
+
+bot.command("orders", async (ctx) => {
+  try {
+    const orders = await Order.find({ telegramId: ctx.from.id.toString() })
+      .sort({ createdAt: -1 })
+      .limit(5)
+      .lean();
+
+    if (!orders.length) {
+      return ctx.reply("🧾 У тебя пока нет заказов. Загляни в магазин: /shop");
+    }
+
+    const text = orders
+      .map((o) => {
+        const count = o.items.reduce((sum, i) => sum + i.qty, 0);
+        return `#${orderNumber(o)} • ${money(o.total)} • ${count} шт. • ${new Date(o.createdAt).toLocaleDateString("ru-RU")}`;
+      })
+      .join("\n");
+
+    return ctx.reply(`🧾 Твои последние заказы:\n\n${text}`);
+  } catch (err) {
+    console.error("Orders error:", err.message);
+    return ctx.reply("❌ Не удалось загрузить заказы. Попробуй позже.");
+  }
 });
 
 // ---------- AI chat handlers ----------

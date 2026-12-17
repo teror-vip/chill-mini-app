@@ -81,6 +81,51 @@ const chatSchema = new mongoose.Schema({
 
 const Chat = mongoose.model("Chat", chatSchema);
 
+// BEGIN AI RETRY
+// Gemini sometimes answers 503 "high demand" for a few seconds. We retry once,
+// then switch to a lighter fallback model before giving up.
+const AI_FALLBACK_MODEL = process.env.AI_FALLBACK_MODEL || "gemini-3.1-flash-lite";
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function isOverloaded(err) {
+  const text = String(err?.message || "");
+  return (
+    err?.status === 503 ||
+    err?.status === 429 ||
+    /"code":\s*(503|429)|UNAVAILABLE|RESOURCE_EXHAUSTED|overloaded|high demand/i.test(text)
+  );
+}
+
+async function generateReply(contents) {
+  const attempts = [
+    { model: AI_MODEL, wait: 0 },
+    { model: AI_MODEL, wait: 1500 },
+    { model: AI_FALLBACK_MODEL, wait: 1000 },
+  ];
+
+  let lastError;
+  for (const { model, wait } of attempts) {
+    if (wait) await sleep(wait);
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents,
+        config: {
+          systemInstruction: SYSTEM_PROMPT,
+          maxOutputTokens: 1024,
+        },
+      });
+      return response.text || "";
+    } catch (err) {
+      lastError = err;
+      if (!isOverloaded(err)) throw err; // a real error, retrying won't help
+      console.error(`AI model ${model} is busy, trying again...`);
+    }
+  }
+  throw lastError;
+}
+// END AI RETRY
+
 // ---------- Shop (Fake Store API) ----------
 
 const FAKESTORE_URL = "https://fakestoreapi.com/products";
@@ -659,21 +704,15 @@ bot.on(message("text"), async (ctx) => {
     }));
     while (contents[0]?.role === "model") contents.shift();
 
-    const response = await ai.models.generateContent({
-      model: AI_MODEL,
-      contents,
-      config: {
-        systemInstruction: SYSTEM_PROMPT,
-        maxOutputTokens: 1024,
-      },
-    });
-
-    const reply = response.text || "🤔 Не смог придумать ответ.";
+    const reply = (await generateReply(contents)) || "🤔 Не смог придумать ответ.";
 
     await Chat.create({ telegramId, role: "assistant", content: reply });
     return ctx.reply(reply);
   } catch (err) {
     console.error("AI error:", err.message);
+    if (isOverloaded(err)) {
+      return ctx.reply("😅 AI сейчас перегружен. Попробуй ещё раз через минуту.");
+    }
     return ctx.reply("❌ Ошибка AI. Попробуй ещё раз чуть позже.");
   }
 });
